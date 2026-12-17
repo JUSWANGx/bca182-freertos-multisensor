@@ -1,0 +1,108 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>BCA182 Laboratory Report</title>
+<style>
+body{font-family:Arial,sans-serif;margin:40px;color:#222}h1,h2,h3{color:#183a63}
+table{border-collapse:collapse;width:100%;margin:10px 0 20px}th,td{border:1px solid #777;padding:6px;text-align:left}
+th{background:#e8eff7}.meta td{border:none}pre{background:#f4f4f4;padding:10px}
+</style>
+</head>
+<body>
+<h1>Mindanao State University - Iligan Institute of Technology</h1>
+<h2>BCA182 Laboratory Activity 1: Real-Time Multisensor Room Monitoring System</h2>
+<table class="meta">
+<tr><td>Last Name:</td><td>________________________</td><td>Date:</td><td>________________________</td></tr>
+<tr><td>First Name:</td><td>________________________</td><td>Subject/Section:</td><td>________________________</td></tr>
+</table>
+
+<h2>1. Problem and Requirements</h2>
+<p>The laboratory requires an STM32 Blue Pill room-monitoring system implemented with STM32Cube HAL and native FreeRTOS APIs. The Wokwi adaptation implements DHT22, ADC LDR, PIR, rotary encoder, SSD1306, and buzzer subsystems. Temperature limits are 18 C and 30 C.</p>
+
+<h2>2. System Architecture and Design</h2>
+<pre>DHT22/LDR -> SensorTask -> Sensor Queue -> DisplayTask/AlarmTask
+PIR -> MotionTask -> Motion Queue -> StateTask -> Event Group
+Encoder -> InputTask -> Mode Queue -> DisplayTask
+DisplayTask -> OLED        AlarmTask -> Buzzer</pre>
+<p>SensorTask owns acquisition, DisplayTask exclusively owns OLED operations, and StateTask centrally maintains ACTIVE/INACTIVE state.</p>
+
+<h2>3. FreeRTOS Architecture</h2>
+<table>
+<tr><th>Task</th><th>Responsibility</th><th>Priority</th><th>Trigger/Period</th><th>IPC</th><th>Blocked condition</th></tr>
+<tr><td>SensorTask</td><td>Measurements</td><td>2</td><td>2 s</td><td>Queue</td><td>vTaskDelayUntil()</td></tr>
+<tr><td>DisplayTask</td><td>OLED</td><td>1</td><td>Event/update</td><td>Queue</td><td>Queue receive</td></tr>
+<tr><td>InputTask</td><td>Encoder</td><td>3</td><td>5 ms poll</td><td>Queue</td><td>Task delay</td></tr>
+<tr><td>MotionTask</td><td>PIR</td><td>3</td><td>250 ms</td><td>Queue/event</td><td>Task delay</td></tr>
+<tr><td>AlarmTask</td><td>Alarm logic</td><td>2</td><td>Sensor update</td><td>Queue/event</td><td>Queue receive</td></tr>
+<tr><td>StateTask</td><td>State machine</td><td>2</td><td>Motion/status</td><td>Queue/event</td><td>Queue receive/delay</td></tr>
+</table>
+<p>MotionTask and InputTask use priority 3 because user and motion latency is safety-sensitive. SensorTask and AlarmTask use priority 2; DisplayTask uses priority 1 because OLED formatting tolerates additional delay.</p>
+<p><b>Ready versus Blocked:</b> Ready tasks are eligible to run but await processor time. Blocked tasks cannot run until a delay, queue, or event condition completes.</p>
+<p><b>vTaskDelayUntil():</b> SensorTask stores an absolute wake reference and advances it by the fixed two-second period. It compensates execution time and reduces cumulative sampling drift compared with repeated ordinary delays.</p>
+
+<h2>4. Implementation</h2>
+<p>The implementation separates hardware acquisition and output modules from decision logic in `lib/decision_logic/decision_logic.cpp`. UART diagnostic writes use `serialMutex`. `sensorQueue` carries copied sensor data rather than shared unsynchronized globals. `systemEvents` communicates ACTIVE, MOTION, and ALARM conditions.</p>
+
+<h2>5. Verification and Testing</h2>
+<h3>Unit tests</h3>
+<p>PlatformIO native testing passed all 13 tests:</p>
+<table>
+<tr><th>Category</th><th>Coverage</th><th>Result</th></tr>
+<tr><td>Temperature alarm</td><td>17.9 C, 18.0 C, 24 C, 30 C, 30.1 C</td><td>5/5 passed</td></tr>
+<tr><td>Navigation</td><td>Forward, reverse, and both wraparound directions</td><td>4/4 passed</td></tr>
+<tr><td>State machine</td><td>Active timeout, active motion, inactive no motion, inactive motion</td><td>4/4 passed</td></tr>
+</table>
+
+<h3>Functional verification</h3>
+<table>
+<tr><th>ID</th><th>Stimulus</th><th>Expected</th><th>Actual</th><th>Result</th></tr>
+<tr><td>FT-01</td><td>Temperature change</td><td>Temperature display updates</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-02</td><td>Humidity change</td><td>Humidity display updates</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-03</td><td>Light input change</td><td>Relative light changes</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-04</td><td>Rotate clockwise</td><td>Next page selected</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-05</td><td>Rotate counterclockwise</td><td>Previous page selected</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-06</td><td>Temperature above 30 C</td><td>Alarm activates</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-07</td><td>Temperature normal</td><td>Alarm stops</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-08</td><td>Trigger PIR</td><td>ACTIVE</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-09</td><td>Wait 15 s</td><td>INACTIVE</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+<tr><td>FT-10</td><td>PIR while inactive</td><td>Return ACTIVE</td><td>[record observation]</td><td>PASS/FAIL</td></tr>
+</table>
+
+<h3>Deliberate fault experiments</h3>
+<table>
+<tr><th>Experiment</th><th>Procedure</th><th>Observed implication</th><th>Restoration</th></tr>
+<tr><td>Remove blocking</td><td>Temporarily remove SensorTask delay</td><td>Higher CPU use and risk of starvation/latency</td><td>Restore vTaskDelayUntil</td></tr>
+<tr><td>Raise priority</td><td>Temporarily raise frequent-task priority</td><td>Lower-priority tasks lose responsiveness</td><td>Restore assigned priorities</td></tr>
+<tr><td>Remove mutex</td><td>Temporarily write UART without locking</td><td>Diagnostic lines may interleave</td><td>Restore serialMutex</td></tr>
+</table>
+
+<h2>6. Static Code Analysis</h2>
+<table>
+<tr><th>Finding</th><th>Severity</th><th>Cause</th><th>Resolution</th></tr>
+<tr><td>OLED array index warning</td><td>High</td><td>String/byte-buffer bounds were not bounded explicitly</td><td>Bound text length with strnlen and limit data transmission to 21 characters</td></tr>
+<tr><td>Unused-function findings</td><td>Low</td><td>Cppcheck performs per-TU call analysis</td><td>Reviewed; task entry functions are intentionally referenced through task creation</td></tr>
+</table>
+
+<h2>7. Engineering Discussion</h2>
+<p>STM32 HAL was used for GPIO, ADC, I2C, UART, and clock setup. The Wokwi environment is less timing-sensitive for real sensor edge timing but the implementation retains bit-banged DHT22 behavior. A physical implementation may require exact microsecond timing, stronger pull-up configuration, encoder debouncing or interrupts, and a production bitmap font.</p>
+
+<h2>8. Requirements Traceability</h2>
+<table>
+<tr><th>Requirement</th><th>Implementation</th><th>Verification</th></tr>
+<tr><td>FR-01 Temperature</td><td>SensorTask/DHT22</td><td>FT-01</td></tr>
+<tr><td>FR-02 Humidity</td><td>SensorTask/DHT22</td><td>FT-02</td></tr>
+<tr><td>FR-03 Light</td><td>SensorTask/ADC</td><td>FT-03</td></tr>
+<tr><td>FR-04 Motion</td><td>MotionTask/PIR</td><td>FT-08/FT-10</td></tr>
+<tr><td>FR-05 OLED</td><td>DisplayTask/I2C1</td><td>FT-01-FT-05</td></tr>
+<tr><td>FR-06 Navigation</td><td>InputTask</td><td>Navigation unit tests + FT-04/FT-05</td></tr>
+<tr><td>FR-07 Alarm</td><td>AlarmTask</td><td>Alarm unit tests + FT-06/FT-07</td></tr>
+<tr><td>FR-08 Activity state</td><td>StateTask/event group</td><td>State unit tests</td></tr>
+<tr><td>FR-09 Inactivity</td><td>StateTask 15 s timeout</td><td>FT-09</td></tr>
+<tr><td>FR-10 Reactivation</td><td>StateTask PIR motion</td><td>FT-10</td></tr>
+</table>
+
+<h2>9. Conclusion</h2>
+<p>The laboratory project provides a modular STM32Cube and FreeRTOS foundation with verified decision logic and a complete Wokwi circuit description. Remaining submission work is live Wokwi verification, screenshots, public GitHub publication, the laboratory-report PDF export, and the Hackster.io article.</p>
+</body>
+</html>
